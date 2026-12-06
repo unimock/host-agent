@@ -11,6 +11,11 @@ Type=simple
 # (there is no RuntimeDirectoryGroup= directive in systemd).
 RuntimeDirectory=host-agent
 RuntimeDirectoryMode=0750
+# keep /run/host-agent (same inode) across stop/restart. Without this,
+# systemd deletes and recreates the directory on every restart, and
+# containers that bind-mount it keep pointing at the old, deleted
+# directory: every call fails with ENOENT until the container is recreated.
+RuntimeDirectoryPreserve=yes
 Group=docker
 # PATH so the hook scripts can find their binaries (e.g. 'docker')
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -19,7 +24,10 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # sending its line. Without a raised timeout socat would terminate agent.sh
 # 0.5 s later — killing long-running hooks before they can reply. Set this at
 # least as high as the slowest hook (the client needs a matching -t too).
-ExecStart=/usr/bin/socat -t 3600 UNIX-LISTEN:/run/host-agent/agent.sock,fork,mode=0660,group=docker EXEC:/opt/host-agent/agent.sh
+# unlink-early: remove a stale agent.sock before binding. The directory is
+# preserved (see above), so after a crash (SIGKILL) the old socket file
+# would otherwise stay and socat could not bind.
+ExecStart=/usr/bin/socat -t 3600 UNIX-LISTEN:/run/host-agent/agent.sock,unlink-early,fork,mode=0660,group=docker EXEC:/opt/host-agent/agent.sh
 Restart=on-failure
 
 [Install]

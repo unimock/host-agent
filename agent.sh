@@ -15,9 +15,11 @@
 #                               O <stdout line>
 #                               E <stderr line>
 #                               X <exit code>      (always the last line)
+#   "+ping"                -> ONE line "PONG", no hook is run (health check
+#                             for clients; not written to the audit log).
 #   Rejected requests reply "DENIED: <reason>" in both modes.
-#   '+' can never be part of a hook name, so the marker cannot collide
-#   with an existing hook, and older agents simply deny it.
+#   '+' can never be part of a hook name, so the markers cannot collide
+#   with an existing hook, and older agents simply deny them.
 set -euo pipefail
 
 # socat/systemd start us without a login environment. Provide the
@@ -51,6 +53,14 @@ fi
 
 # Split into argv -> NO shell interpretation of the parameters.
 read -ra parts <<< "$line"
+
+# Built-in health check: proves the socket is reachable and the agent
+# answers. Not audited, so frequent container health checks do not
+# flood the journal.
+if [ "${parts[0]:-}" = "+ping" ] && [ "${#parts[@]}" -eq 1 ]; then
+  echo "PONG"
+  exit 0
+fi
 
 # Optional "+out" marker: return the hook's STDOUT/STDERR as well.
 mode=rc

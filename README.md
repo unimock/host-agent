@@ -39,7 +39,8 @@ script.
 - Parameters are split into an argv array and passed without shell
   interpretation (no `eval`, no word-splitting surprises beyond whitespace).
 - Connections that send nothing time out after 5 seconds.
-- Every request — allowed or denied — is audit-logged to journald:
+- Every request — allowed or denied — is audit-logged to journald (except the
+  [health check](#health-check-ping) `+ping`):
   `journalctl -t host-agent`.
 - Socket access is limited to the `docker` group (`mode=0660`); the container
   user needs a matching GID.
@@ -51,7 +52,7 @@ script.
 | [agent.sh](agent.sh) | Request handler: maps the first token to a hook script and runs it |
 | [host-agent.service](host-agent.service) | systemd unit that exposes the socket via `socat` |
 | [client/host-agent-call](client/host-agent-call) | Optional client for containers: runs a hook in output mode like a local command |
-| [docker-compose.yml](docker-compose.yml) | Snippet showing how to mount the socket directory |
+| [docker-compose.yml](docker-compose.yml) | Snippet showing how to mount the socket directory, with a health check |
 | [nfpm.yaml](nfpm.yaml) | Package definition; `packaging/` holds the systemd maintainer scripts |
 
 ## Install from package (Debian/Ubuntu)
@@ -61,7 +62,7 @@ Pick a version from the
 with `curl`:
 
 ```bash
-VER=0.3.0
+VER=0.4.0
 curl -fsSL "https://github.com/unimock/host-agent/releases/download/v${VER}/host-agent_${VER}_all.deb" \
   | sudo tee /tmp/host-agent.deb >/dev/null && sudo apt install -y /tmp/host-agent.deb
 ```
@@ -70,7 +71,7 @@ This pulls in `socat`, installs `agent.sh` and the systemd unit, creates the
 empty hook directory `/root/.host-agent/`, and enables and starts the service.
 The only remaining step is creating hook scripts (step 1 of the quick start).
 
-To build the package locally: `VERSION=0.3.0 nfpm package -p deb`
+To build the package locally: `VERSION=0.4.0 nfpm package -p deb`
 (requires [nfpm](https://nfpm.goreleaser.com)). CI builds and attaches the
 package to a GitHub release on every `v*` tag.
 
@@ -91,7 +92,8 @@ sudo chmod 750 /root/.host-agent/command
 echo "command param1 param2" | socat -t 60 - UNIX-CONNECT:/run/host-agent/agent.sock
 ```
 
-From inside a container that mounts `/run/host-agent`:
+From inside a container that mounts the directory `/run/host-agent` (see
+[Mounting into a container](#mounting-into-a-container)):
 
 ```bash
 echo "command param1 param2" | socat -t 60 - UNIX-CONNECT:/run/host-agent/agent.sock
@@ -152,6 +154,46 @@ Limitations:
   `O` and `E` lines is only approximate.
 - If a hook leaves background processes holding its STDOUT/STDERR open, the
   `X` line is sent only after they exit.
+
+## Mounting into a container
+
+Always bind-mount the **directory** `/run/host-agent`, never the socket file
+`agent.sock`:
+
+```yaml
+volumes:
+  - /run/host-agent:/run/host-agent
+```
+
+A bind mount pins an inode. socat creates a new `agent.sock` every time the
+service starts, so a file mount keeps pointing at the old, dead socket after
+each restart. The directory itself stays the same across restarts (the unit
+sets `RuntimeDirectoryPreserve=yes`; `unlink-early` removes a stale socket left
+behind by a crash), so a directory mount sees the new socket immediately.
+
+> Before 0.4.0 the unit let systemd delete and recreate `/run/host-agent` on
+> every restart (e.g. by `needrestart` after a package update). Containers then
+> kept the old, deleted directory and every call failed with `ENOENT` until the
+> container was recreated. Containers that are already stuck that way must be
+> recreated once; the upgrade itself already restarts the agent with the new
+> unit and keeps the directory.
+
+## Health check (`+ping`)
+
+The request `+ping` (no further tokens) replies with the single line `PONG`
+without running any hook and without writing to the audit log. Use it as a
+container health check, so an unreachable agent turns the container
+`unhealthy` instead of failing silently:
+
+```yaml
+healthcheck:
+  test: ["CMD-SHELL", "echo +ping | socat -t 5 - UNIX-CONNECT:/run/host-agent/agent.sock | grep -qx PONG"]
+  interval: 60s
+  timeout: 10s
+  retries: 3
+```
+
+An agent older than 0.4.0 answers `DENIED: invalid script name '+ping'`.
 
 ## Requirements
 

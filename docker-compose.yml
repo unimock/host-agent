@@ -2,7 +2,14 @@ services:
   app:
     image: your-image:latest      # <-- adjust
     volumes:
-      # mount the DIRECTORY, not the socket file!
-      # (the socket inode changes when the agent restarts)
+      # mount the DIRECTORY, never the socket file!
+      # (a file mount keeps pointing at the old socket inode after every
+      # restart of the agent; the directory is preserved across restarts)
       - /run/host-agent:/run/host-agent
     # the container must have 'socat' (or 'nc -U') installed
+    # optional: mark the container unhealthy if the agent is unreachable
+    healthcheck:
+      test: ["CMD-SHELL", "echo +ping | socat -t 5 - UNIX-CONNECT:/run/host-agent/agent.sock | grep -qx PONG"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
